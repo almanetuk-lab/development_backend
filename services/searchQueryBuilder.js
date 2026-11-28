@@ -59,6 +59,12 @@ export const SEARCH_RESULT_COLUMNS = [
 const LAT_COL = "pr.latitude";
 const LON_COL = "pr.longitude";
 
+export const haversineKmSql = (latExpr, lonExpr) => `6371.0 * acos(LEAST(1.0, GREATEST(-1.0,
+        cos(radians(${latExpr})) * cos(radians(${LAT_COL})) *
+        cos(radians(${LON_COL}) - radians(${lonExpr})) +
+        sin(radians(${latExpr})) * sin(radians(${LAT_COL}))
+      )))`;
+
 /* ── predicate helpers ────────────────────────────────────────────────────── */
 
 const likeText = (column, value, bag) => `LOWER(${column}) LIKE LOWER(${bag.add(`%${value}%`)})`;
@@ -185,11 +191,7 @@ export function buildSearchQuery({ search_mode, filters = {}, coords = null, exc
     const lonPh = bag.add(coords.lon);
     const radiusPh = bag.add(radiusKm);
 
-    distanceKmExpr = `6371.0 * acos(LEAST(1.0, GREATEST(-1.0,
-        cos(radians(${latPh})) * cos(radians(${LAT_COL})) *
-        cos(radians(${LON_COL}) - radians(${lonPh})) +
-        sin(radians(${latPh})) * sin(radians(${LAT_COL}))
-      )))`;
+    distanceKmExpr = haversineKmSql(latPh, lonPh);
 
     where.push(`${LAT_COL} IS NOT NULL`);
     where.push(`${LON_COL} IS NOT NULL`);

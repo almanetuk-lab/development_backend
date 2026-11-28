@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { computeDistanceMeters } from "../utils/distance.js";
 // Recent Activities (Add New Viewer)
 
 export const recentActivitiesAddNewViewer = async (req, res) => {
@@ -37,9 +38,12 @@ export const recentViewers = async (req, res) => {
         const query = `
         SELECT 
         p.*,
-        pv.viewed_at
+        pv.viewed_at,
+        me.latitude AS me_latitude,
+        me.longitude AS me_longitude
         FROM profile_views pv
         JOIN profiles p ON pv.viewer_id = p.user_id
+        LEFT JOIN profiles me ON me.user_id = $1
         WHERE pv.viewed_id = $1
         AND pv.viewer_id <> $1               -- exclude self-view
         AND ${notUnavailableSql("pv.viewer_id")}  -- hide suspended members
@@ -48,9 +52,14 @@ export const recentViewers = async (req, res) => {
 
         const result = await pool.query(query, [userId]);
 
+        const viewers = result.rows.map(({ me_latitude, me_longitude, latitude, longitude, ...viewer }) => ({
+            ...viewer,
+            distance_meters: computeDistanceMeters(me_latitude, me_longitude, latitude, longitude),
+        }));
+
         res.json({
-            newViewersCount: result.rows.length,
-            newViewers: result.rows,
+            newViewersCount: viewers.length,
+            newViewers: viewers,
         });
 
     } catch (err) {

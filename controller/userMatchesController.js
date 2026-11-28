@@ -1,6 +1,7 @@
- import { pool } from "../config/db.js";
+import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
 import { genderFilterSql } from "../utils/genderPreference.js";
+import { computeDistanceMeters } from "../utils/distance.js";
 
 /* ---------- Helpers ---------- */
 
@@ -191,6 +192,7 @@ export const getUserMatches = async (req, res) => {
                 zodiac_sign: u.zodiac_sign,
                 image_url: u.image_url,
                 match_score: score,
+                distance_meters: computeDistanceMeters(user.latitude, user.longitude, u.latitude, u.longitude),
             };
 
         });

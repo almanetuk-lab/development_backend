@@ -2,6 +2,7 @@ import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
 import { genderFilterSql } from "../utils/genderPreference.js";
 import { matchEligibleSql, PROFILE_INCOMPLETE_CODE } from "../utils/profileCompleteness.js";
+import { computeDistanceMeters } from "../utils/distance.js";
 import { refreshMatchEligibility } from "../services/profileCompletenessService.js";
 import { generateAICompatibility, extractIntentTags, enrichContextualMetadata, validateAndNormalize, validateAndNormalizeContextual } from "../services/geminiService.js";
 import { buildSemanticProfileText, generateEmbedding } from "../services/embeddingService.js";
@@ -742,6 +743,12 @@ export const getSuggestions = async (req, res) => {
         image_url: row.image_url || "",
         city: row.city || "Location not set",
         distance: Number(((100 - vectorSimilarity) / 100).toFixed(4)),
+        distance_meters: computeDistanceMeters(
+          userResult.rows[0]?.latitude,
+          userResult.rows[0]?.longitude,
+          row.latitude,
+          row.longitude
+        ),
         compatibility_score: finalMatchScore,
         intent_tags: parsedTags,
         contextual_tags: parsedContextualTags,
