@@ -1,6 +1,6 @@
 import { pool } from "../config/db.js";
 import { logAuditEvent } from "../utils/auditLogger.js";
-import { buildSearchQuery, SEARCH_RESULT_COLUMNS } from "../services/searchQueryBuilder.js";
+import { buildSearchQuery, haversineKmSql, SEARCH_RESULT_COLUMNS } from "../services/searchQueryBuilder.js";
 import { buildListEnvelope } from "../utils/pagination.js";
 import { chargeSearchIfNewCriteria } from "../middleware/searchGuards.js";
 
@@ -45,14 +45,11 @@ export const searchProfiles = async (req, res) => {
     const userId = req.user?.id;
     const { search_mode, page, limit, filters, lat, lon } = req.validatedQuery;
 
-    let coords = null;
-    if (search_mode === "nearme") {
-      coords = await resolveSearchCoords({ lat, lon, userId });
-      if (!coords) {
-        // No point to measure from. The client tells this apart from "no matches"
-        // using its own geolocation state.
-        return res.json(buildListEnvelope({ rows: [], page, limit, totalCount: 0, filters }));
-      }
+    const coords = await resolveSearchCoords({ lat, lon, userId });
+    if (search_mode === "nearme" && !coords) {
+      // No point to measure from. The client tells this apart from "no matches"
+      // using its own geolocation state.
+      return res.json(buildListEnvelope({ rows: [], page, limit, totalCount: 0, filters }));
     }
 
     const { whereSql, params, distanceKmExpr } = buildSearchQuery({
@@ -64,13 +61,24 @@ export const searchProfiles = async (req, res) => {
 
     // LIMIT/OFFSET placeholders are appended after the builder's highest index,
     // so both queries share one params array without rebinding anything.
+    const pageParams = [...params, limit, (page - 1) * limit];
     const limitPlaceholder = `$${params.length + 1}`;
     const offsetPlaceholder = `$${params.length + 2}`;
+
+    let distanceSelectSql = "NULL";
+    if (distanceKmExpr) {
+      distanceSelectSql = `(${distanceKmExpr} * 1000.0)`;
+    } else if (coords) {
+      const latPh = `$${pageParams.length + 1}::float8`;
+      const lonPh = `$${pageParams.length + 2}::float8`;
+      pageParams.push(coords.lat, coords.lon);
+      distanceSelectSql = `CASE WHEN pr.latitude IS NOT NULL AND pr.longitude IS NOT NULL THEN (${haversineKmSql(latPh, lonPh)} * 1000.0) ELSE NULL END`;
+    }
 
     const countSql = `SELECT COUNT(*)::int AS total FROM profiles pr ${whereSql}`;
     const pageSql = `
       SELECT ${SEARCH_RESULT_COLUMNS},
-             ${distanceKmExpr ? `(${distanceKmExpr} * 1000.0)` : "NULL"} AS distance_meters
+             ${distanceSelectSql} AS distance_meters
       FROM profiles pr
       ${whereSql}
       ORDER BY ${distanceKmExpr ? "distance_meters ASC, " : ""}pr.user_id ASC
@@ -79,7 +87,7 @@ export const searchProfiles = async (req, res) => {
 
     const [countResult, pageResult] = await Promise.all([
       pool.query(countSql, params),
-      pool.query(pageSql, [...params, limit, (page - 1) * limit]),
+      pool.query(pageSql, pageParams),
     ]);
 
     const totalCount = countResult.rows[0].total;
