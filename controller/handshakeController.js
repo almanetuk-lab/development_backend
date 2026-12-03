@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { generateHandshake, AiUnavailableError } from "../services/handshakeService.js";
 import { generateOrUpdateTwin } from "../services/digitalTwinService.js";
 import {
@@ -152,9 +153,13 @@ export const initiateHandshake = async (req, res) => {
       return res.status(400).json({ message: "You cannot run a compatibility report with yourself." });
     }
 
-    // ── Guard: target user must exist ────────────────────────────────────────
+    // ── Guard: target user must exist and be eligible ────────────────────────
     const userCheck = await pool.query(
-      `SELECT id FROM users WHERE id = $1 AND ${notUnavailableSql("users.id")} LIMIT 1`,
+      `SELECT id FROM users
+       WHERE id = $1
+         AND ${notUnavailableSql("users.id")}
+         AND ${eligiblePaidPlanSql("users.id")}
+       LIMIT 1`,
       [targetId]
     );
     if (userCheck.rows.length === 0) {

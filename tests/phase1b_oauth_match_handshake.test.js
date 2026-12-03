@@ -150,21 +150,29 @@ section("AI Matching & Compatibility — QA-MATCH-001 to QA-MATCH-006");
 
 await setupTestUsers();
 
-// Temporary grant active plan to userA for premium tests
+// Temporary grant active paid plan for premium & visibility tests
+const getPaidPlanId = async () => {
+  const res = await pool.query(
+    `SELECT id FROM plans WHERE COALESCE(price, 0)::numeric > 0 ORDER BY is_active DESC, id ASC LIMIT 1`
+  );
+  return res.rows[0]?.id ?? 1;
+};
+
 const grantPlan = async (userId) => {
+  const paidPlanId = await getPaidPlanId();
   await pool.query(`UPDATE user_plans SET status = 'expired' WHERE user_id = $1`, [userId]);
   const existing = await pool.query("SELECT id FROM user_plans WHERE user_id = $1", [userId]);
   if (existing.rows.length > 0) {
     await pool.query(
-      `UPDATE user_plans SET status = 'active', expires_at = NOW() + INTERVAL '30 days'
+      `UPDATE user_plans SET plan_id = $2, status = 'active', expires_at = NOW() + INTERVAL '30 days'
        WHERE id = (SELECT id FROM user_plans WHERE user_id = $1 ORDER BY id DESC LIMIT 1)`,
-      [userId]
+      [userId, paidPlanId]
     );
   } else {
     await pool.query(
       `INSERT INTO user_plans (user_id, plan_id, status, starts_at, expires_at)
-       VALUES ($1, 1, 'active', NOW(), NOW() + INTERVAL '30 days')`,
-      [userId]
+       VALUES ($1, $2, 'active', NOW(), NOW() + INTERVAL '30 days')`,
+      [userId, paidPlanId]
     );
   }
 };
@@ -190,6 +198,7 @@ await it("QA-MATCH-004", "Feature Guard: AI suggestions blocked for free-tier us
 
 await it("QA-MATCH-001", "Vector similarity search returns ranked AI suggestions for premium users", async () => {
   await grantPlan(userA.user_id);
+  await grantPlan(userB.user_id);
   const token = mintAccess({ id: userA.user_id });
 
   const res = await server

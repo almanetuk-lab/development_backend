@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { genderFilterSql } from "../utils/genderPreference.js";
 import { matchEligibleSql, PROFILE_INCOMPLETE_CODE } from "../utils/profileCompleteness.js";
 import { computeDistanceMeters } from "../utils/distance.js";
@@ -602,6 +603,7 @@ export const getSuggestions = async (req, res) => {
           AND (intent_embedding <=> $1) < $3::float8
           AND ${notUnavailableSql("profiles.user_id")}
           AND ${matchEligibleSql("profiles.user_id")}
+          AND ${eligiblePaidPlanSql("profiles.user_id")}
           ${genderFilter.sql}
       ORDER BY distance ASC
       LIMIT 50;
@@ -891,6 +893,18 @@ export const getSuggestions = async (req, res) => {
   }
 };
 
+/** Returns true when `targetUserId` exists, is not banned/deleted, and has an active paid plan. */
+const isTargetUserDiscoverable = async (targetUserId) => {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM users
+     WHERE id = $1
+       AND ${notUnavailableSql("users.id")}
+       AND ${eligiblePaidPlanSql("users.id")}`,
+    [targetUserId]
+  );
+  return rows.length > 0;
+};
+
 // ============================================================
 // GET /api/matches/compatibility/:targetUserId
 // Full multi-dimensional AI compatibility report with local scoring.
@@ -912,12 +926,8 @@ export const getCompatibilityReport = async (req, res) => {
       return res.status(400).json({ message: "Cannot calculate compatibility with yourself" });
     }
 
-    // Suspended members are hidden — don't serve even a cached report
-    const targetCheck = await pool.query(
-      `SELECT 1 FROM users WHERE id = $1 AND ${notUnavailableSql("users.id")}`,
-      [targetUserId]
-    );
-    if (!targetCheck.rows.length) {
+    // Suspended, deleted, and non-paid-plan members are hidden — don't serve even a cached report
+    if (!(await isTargetUserDiscoverable(targetUserId))) {
       return res.status(404).json({ message: `Profile not found for user ${targetUserId}` });
     }
 
@@ -1074,6 +1084,11 @@ export const getCompatibilityReport = async (req, res) => {
 // ============================================================
 export const generateAndCacheCompatibility = async (userIdA, userIdB) => {
   try {
+    if (!(await isTargetUserDiscoverable(userIdB))) {
+      console.log(`🧬 BG Auto-Gen: Skipped. Target user ${userIdB} is unavailable or lacks an active paid plan.`);
+      return null;
+    }
+
     const userA = Math.min(userIdA, userIdB);
     const userB = Math.max(userIdA, userIdB);
 
@@ -1287,6 +1302,10 @@ export const regenerateCompatibility = async (req, res) => {
     }
     if (userId === targetUserId) {
       return res.status(400).json({ message: "Cannot calculate compatibility with yourself" });
+    }
+
+    if (!(await isTargetUserDiscoverable(targetUserId))) {
+      return res.status(404).json({ message: `Profile not found for user ${targetUserId}` });
     }
 
     const userA = Math.min(userId, targetUserId);
@@ -1563,10 +1582,12 @@ export const clearRefinedQuerySession = async (req, res) => {
 export const getSentimentAudit = async (req, res) => {
   try {
     const targetUserId = Number(req.params.userId) || req.user.id;
-    
+    const isSelf = Number(req.user.id) === Number(targetUserId);
+    const planClause = isSelf ? "" : `AND ${eligiblePaidPlanSql("profiles.user_id")}`;
+
     const result = await pool.query(
       `SELECT sentiment_audit
-       FROM profiles WHERE user_id = $1 AND ${notUnavailableSql("profiles.user_id")}`,
+       FROM profiles WHERE user_id = $1 AND ${notUnavailableSql("profiles.user_id")} ${planClause}`,
       [targetUserId]
     );
 
