@@ -140,9 +140,9 @@ const TEST_USERS = [
 ];
 
 async function getPlanId() {
-  // Grab any active plan to assign
+  // Grab any active paid plan to assign (free plans do not appear in discovery)
   const { rows } = await pool.query(
-    `SELECT id FROM plans WHERE is_active = 1 LIMIT 1`
+    `SELECT id FROM plans WHERE is_active = 1 AND COALESCE(price, 0)::numeric > 0 ORDER BY price ASC LIMIT 1`
   );
   return rows[0]?.id ?? null;
 }

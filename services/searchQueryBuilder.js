@@ -1,5 +1,6 @@
 import { LIMITS, GENDER_SYNONYMS } from "../validations/searchSchemas.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 
 /**
  * Builds the WHERE clause for GET /search, once, for both the COUNT query and
@@ -201,8 +202,9 @@ export function buildSearchQuery({ search_mode, filters = {}, coords = null, exc
   }
 
   if (excludeUserId) where.push(`pr.user_id <> ${bag.add(excludeUserId)}`);
-  // Suspended members never appear in search
+  // Suspended, deleted, and non-paid-plan members never appear in search
   where.push(notUnavailableSql("pr.user_id"));
+  where.push(eligiblePaidPlanSql("pr.user_id"));
 
   return {
     whereSql: `WHERE ${where.join("\n        AND ")}`,
