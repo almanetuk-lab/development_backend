@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { logAuditEvent } from "../utils/auditLogger.js";
 import { extractIntentTags, enrichContextualMetadata } from "../services/geminiService.js";
 import { buildSemanticProfileText, generateEmbedding } from "../services/embeddingService.js";
@@ -1401,7 +1402,7 @@ export const getNearbyProfiles = async (req, res) => {
 
     const query = `
       SELECT * FROM get_nearby_profiles($1, $2, $3) np
-      WHERE np.user_id != $4 AND ${notUnavailableSql("np.user_id")};
+      WHERE np.user_id != $4 AND ${notUnavailableSql("np.user_id")} AND ${eligiblePaidPlanSql("np.user_id")};
     `;
 
     const { rows } = await pool.query(query, [lat, lon, radius, userId]);

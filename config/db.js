@@ -2,6 +2,7 @@
 import pkg from "pg";
 import dotenv from "dotenv";
 import { DELETED_USER_NAME, deletedSql, unavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 
 
 dotenv.config();
@@ -160,6 +161,9 @@ export const testConnection = async () => {
       ALTER TABLE user_plans
       ADD COLUMN IF NOT EXISTS last_search_signature TEXT,
       ADD COLUMN IF NOT EXISTS last_search_at TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS idx_user_plans_active_user_expires
+      ON user_plans (user_id, expires_at DESC)
+      WHERE status = 'active';
     `);
     console.log("🔍 user_plans search signature columns successfully verified.");
 
@@ -298,6 +302,7 @@ export const searchUsers = async (searchTerm) => {
     FROM users u
     WHERE email ILIKE $1
       AND NOT ${unavailableSql("u")}
+      AND ${eligiblePaidPlanSql("u.id")}
     ORDER BY email
     LIMIT 50;
   `;

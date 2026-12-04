@@ -1,5 +1,7 @@
 import { pool } from '../config/db.js';
-import { isBanActive } from '../utils/banRules.js';
+import { isBanActive, notUnavailableSql } from '../utils/banRules.js';
+import { eligiblePaidPlanSql } from '../utils/planEligibility.js';
+import { hasEligiblePaidPlan } from '../services/planEligibilityService.js';
 import { generateAndCacheCompatibility } from './matchController.js';
 import { logAuditEvent } from '../utils/auditLogger.js';
 import { computeTrustStatus } from '../services/trustService.js';
@@ -87,10 +89,12 @@ export const userProfile = async (req, res) => {
         return res.json({ message: "User does not exist" });
     }
 
-    // Suspended and deleted members are hidden from everyone else
+    // Suspended, deleted, and non-paid-plan members are hidden from everyone else
     const currentUserId = req.user?.id;
-    if (Number(currentUserId) !== Number(userId) && (isBanActive(user) || user.deleted_at)) {
-        return res.status(404).json({ message: "User does not exist" });
+    if (Number(currentUserId) !== Number(userId)) {
+        if (isBanActive(user) || user.deleted_at || !(await hasEligiblePaidPlan(userId))) {
+            return res.status(404).json({ message: "User does not exist" });
+        }
     }
     delete user.banned_until;
     delete user.deleted_at;
@@ -111,6 +115,16 @@ export const userProfile = async (req, res) => {
 export const getUserTrustStatus = async (req, res) => {
     try {
         const { userId } = req.params;
+        const currentUserId = req.user?.id;
+        if (Number(currentUserId) !== Number(userId)) {
+            const targetCheck = await pool.query(
+                `SELECT 1 FROM users WHERE id = $1 AND ${notUnavailableSql("users.id")} AND ${eligiblePaidPlanSql("users.id")}`,
+                [userId]
+            );
+            if (targetCheck.rows.length === 0) {
+                return res.status(404).json({ message: "User does not exist" });
+            }
+        }
         const status = await computeTrustStatus(userId);
         res.json(status);
     } catch (error) {

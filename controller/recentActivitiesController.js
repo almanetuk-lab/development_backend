@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { computeDistanceMeters } from "../utils/distance.js";
 // Recent Activities (Add New Viewer)
 
@@ -47,6 +48,7 @@ export const recentViewers = async (req, res) => {
         WHERE pv.viewed_id = $1
         AND pv.viewer_id <> $1               -- exclude self-view
         AND ${notUnavailableSql("pv.viewer_id")}  -- hide suspended members
+        AND ${eligiblePaidPlanSql("pv.viewer_id")}  -- hide users without active paid plan
         AND pv.viewed_at > NOW() - INTERVAL '90 days'  
         ORDER BY pv.viewed_at DESC;` // It will take the viewers who see the profile of logged in user with in 24 hours viewers 
 

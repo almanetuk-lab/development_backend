@@ -1,5 +1,6 @@
 import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
+import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { genderFilterSql } from "../utils/genderPreference.js";
 import { computeDistanceMeters } from "../utils/distance.js";
 
@@ -74,7 +75,7 @@ export const getUserMatches = async (req, res) => {
         const genderFilter = genderFilterSql(user, "profiles", 2);
         const allUsersResult = await pool.query(
             `SELECT * FROM profiles
-             WHERE user_id != $1 AND is_active = true AND ${notUnavailableSql("profiles.user_id")}
+             WHERE user_id != $1 AND is_active = true AND ${notUnavailableSql("profiles.user_id")} AND ${eligiblePaidPlanSql("profiles.user_id")}
              ${genderFilter.sql}`,
              [userId, ...genderFilter.params]
         );
