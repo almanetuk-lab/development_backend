@@ -284,6 +284,9 @@ export const testConnection = async () => {
         count INT NOT NULL DEFAULT 0,
         PRIMARY KEY (month, attribute, value)
       );
+
+      ALTER TABLE configurations
+        ADD COLUMN IF NOT EXISTS my_matches_config JSONB;
     `);
     console.log("🗑️ Account deletion schema verified.");
   } catch (err) {

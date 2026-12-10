@@ -1,4 +1,14 @@
 import { pool } from "../config/db.js";
+import { logAuditEvent } from "../utils/auditLogger.js";
+import {
+  DEFAULT_MY_MATCHES_CONFIG,
+  MY_MATCHES_CATEGORY_META,
+  PRIORITY_MULTIPLIERS,
+  getMaxPossibleScore,
+  getMyMatchesConfig,
+  invalidateMyMatchesConfigCache,
+  validateMyMatchesConfig,
+} from "../services/myMatchesScoringService.js";
 
 // 🔹 Update member approval setting
 export const updateMemberApproval = async (req, res) => {
@@ -66,6 +76,60 @@ export const getMemberApproval = async (req, res) => {
   } catch (error) {
     console.error("Get setting error:", error);
     res.status(500).json({ message: "Server error" });
+  }
+};
+
+// 🔹 Get My Matches dynamic scoring, threshold & priority settings
+export const getMyMatchesSettings = async (req, res) => {
+  try {
+    const config = await getMyMatchesConfig();
+    return res.json({
+      config,
+      defaults: DEFAULT_MY_MATCHES_CONFIG,
+      meta: {
+        categories: MY_MATCHES_CATEGORY_META,
+        priority_multipliers: PRIORITY_MULTIPLIERS,
+        max_possible_score: getMaxPossibleScore(config),
+      },
+    });
+  } catch (error) {
+    console.error("Get My Matches settings error:", error);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+// 🔹 Update My Matches dynamic scoring, threshold & priority settings
+export const updateMyMatchesSettings = async (req, res) => {
+  try {
+    const validation = validateMyMatchesConfig(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ message: validation.error });
+    }
+
+    const { config } = validation;
+    await pool.query(
+      `UPDATE configurations SET my_matches_config = $1::jsonb WHERE id = 1`,
+      [JSON.stringify(config)]
+    );
+
+    invalidateMyMatchesConfigCache();
+
+    const adminId = req.admin?.id || req.admin?.adminId || null;
+    logAuditEvent(adminId, "MY_MATCHES_CONFIG_UPDATE", config, req);
+
+    return res.json({
+      success: true,
+      message: "My Matches settings updated successfully",
+      config,
+      meta: {
+        categories: MY_MATCHES_CATEGORY_META,
+        priority_multipliers: PRIORITY_MULTIPLIERS,
+        max_possible_score: getMaxPossibleScore(config),
+      },
+    });
+  } catch (error) {
+    console.error("Update My Matches settings error:", error);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
