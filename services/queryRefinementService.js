@@ -4,12 +4,82 @@
  * Point #7: Adaptive Query Refinement Engine
  *
  * Provides:
- *  - getAdaptiveWeights(priorities)   → runtime weight shifts
- *  - buildTemporarySemanticText(...)  → semantic text for temp embedding
- *  - blendEmbeddings(perm, temp, r)   → weighted vector blend
- *  - PRIORITY_OPTIONS                 → canonical list of priorities
+ *  - getAdaptiveWeights(priorities, pillarWeights) → runtime weight shifts
+ *  - buildTemporarySemanticText(...)                 → semantic text for temp embedding
+ *  - blendEmbeddings(perm, temp, r)                  → weighted vector blend
+ *  - PRIORITY_OPTIONS                                → canonical list of priorities
+ *  - COMPATIBILITY_PILLARS / DEFAULT_PILLAR_WEIGHTS  → 3 radar pillar weight defaults
  * ─────────────────────────────────────────────────────────────
  */
+
+// ── Three Compatibility Radar Pillars ───────────────────────
+export const COMPATIBILITY_PILLARS = [
+  {
+    id: "professional_alignment",
+    label: "Professional Alignment",
+    shortLabel: "Professional",
+    description: "Career drive, work intensity, and professional tier alignment",
+  },
+  {
+    id: "lifestyle_sync",
+    label: "Lifestyle Sync",
+    shortLabel: "Lifestyle",
+    description: "Daily routines, social energy, and living rhythm compatibility",
+  },
+  {
+    id: "emotional_readiness",
+    label: "Emotional Readiness",
+    shortLabel: "Emotional",
+    description: "Emotional resilience, relationship intent, and calm tone alignment",
+  },
+];
+
+export const PILLAR_IDS = COMPATIBILITY_PILLARS.map((p) => p.id);
+
+export const DEFAULT_PILLAR_WEIGHTS = {
+  professional_alignment: 34,
+  lifestyle_sync: 33,
+  emotional_readiness: 33,
+};
+
+/**
+ * Normalize an arbitrary `{ professional_alignment, lifestyle_sync, emotional_readiness }`
+ * object into integer percentages summing to 100. Returns null if invalid.
+ */
+export const normalizePillarWeights = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const nums = {};
+  let total = 0;
+  for (const id of PILLAR_IDS) {
+    const val = Number(raw[id]);
+    if (!Number.isFinite(val) || val < 0) return null;
+    nums[id] = val;
+    total += val;
+  }
+  if (total <= 0) return null;
+
+  const scaled = PILLAR_IDS.map((id) => {
+    const exact = (nums[id] / total) * 100;
+    const floored = Math.floor(exact);
+    return { id, floored, rem: exact - floored };
+  });
+  const remainder = 100 - scaled.reduce((s, item) => s + item.floored, 0);
+  const byRem = [...scaled].sort((a, b) => b.rem - a.rem);
+  for (let i = 0; i < remainder; i++) {
+    byRem[i].floored += 1;
+  }
+
+  const result = {};
+  for (const item of scaled) {
+    result[item.id] = item.floored;
+  }
+  return result;
+};
+
+export const arePillarWeightsDefault = (weights) => {
+  if (!weights) return true;
+  return PILLAR_IDS.every((id) => Number(weights[id]) === DEFAULT_PILLAR_WEIGHTS[id]);
+};
 
 // ── Canonical priority options exposed to frontend ──────────
 export const PRIORITY_OPTIONS = [
@@ -112,12 +182,25 @@ const PRIORITY_DELTAS = {
   },
 };
 
+const PILLAR_DIMENSION_GROUPS = {
+  professional_alignment: ["professional_alignment"],
+  lifestyle_sync:         ["lifestyle_rhythm", "preference_match", "contextual_match"],
+  emotional_readiness:    ["relationship_expectations", "emotional_tone_match", "personality_match"],
+};
+const ANCHOR_DIMENSIONS = ["vector_similarity", "intent_tag_match"];
+const ANCHOR_BUDGET = 0.30;
+const PILLAR_BUDGET = 0.70;
+
 /**
- * Compute adaptive weights for the given selected priorities (1-3 IDs).
- * Returns an object like BASE_WEIGHTS but with shifted + normalized values.
+ * Compute adaptive weights for the given selected priorities (1-3 IDs) and
+ * optional 3-pillar percentage split.
+ * Returns an object like BASE_WEIGHTS with normalized values summing to 1.0.
  */
-export const getAdaptiveWeights = (selectedPriorities = []) => {
-  if (!selectedPriorities || selectedPriorities.length === 0) {
+export const getAdaptiveWeights = (selectedPriorities = [], pillarWeights = null) => {
+  const normalizedPillars = pillarWeights ? normalizePillarWeights(pillarWeights) : null;
+  const hasCustomPillars = Boolean(normalizedPillars && !arePillarWeightsDefault(normalizedPillars));
+
+  if ((!selectedPriorities || selectedPriorities.length === 0) && !hasCustomPillars) {
     return { ...BASE_WEIGHTS };
   }
 
@@ -125,19 +208,47 @@ export const getAdaptiveWeights = (selectedPriorities = []) => {
   const avgDelta = {};
   for (const key of Object.keys(BASE_WEIGHTS)) {
     let sum = 0;
-    for (const prio of selectedPriorities) {
-      const deltas = PRIORITY_DELTAS[prio];
-      if (deltas && deltas[key] !== undefined) {
-        sum += deltas[key];
+    if (selectedPriorities && selectedPriorities.length > 0) {
+      for (const prio of selectedPriorities) {
+        const deltas = PRIORITY_DELTAS[prio];
+        if (deltas && deltas[key] !== undefined) {
+          sum += deltas[key];
+        }
       }
+      avgDelta[key] = sum / selectedPriorities.length;
+    } else {
+      avgDelta[key] = 0;
     }
-    avgDelta[key] = sum / selectedPriorities.length;
   }
 
   // Apply deltas and floor at 0.01 so no dimension is completely zeroed
   const raw = {};
   for (const key of Object.keys(BASE_WEIGHTS)) {
     raw[key] = Math.max(0.01, BASE_WEIGHTS[key] + avgDelta[key]);
+  }
+
+  if (hasCustomPillars) {
+    const adjusted = {};
+    const anchorSum = ANCHOR_DIMENSIONS.reduce((s, k) => s + raw[k], 0);
+    for (const k of ANCHOR_DIMENSIONS) {
+      adjusted[k] = anchorSum > 0 ? (raw[k] / anchorSum) * ANCHOR_BUDGET : ANCHOR_BUDGET / ANCHOR_DIMENSIONS.length;
+    }
+
+    for (const pillarId of PILLAR_IDS) {
+      const dims = PILLAR_DIMENSION_GROUPS[pillarId];
+      const groupBudget = PILLAR_BUDGET * (normalizedPillars[pillarId] / 100);
+      const groupSum = dims.reduce((s, k) => s + raw[k], 0);
+      for (const k of dims) {
+        adjusted[k] = groupSum > 0 ? (raw[k] / groupSum) * groupBudget : groupBudget / dims.length;
+      }
+    }
+
+    const totalAdj = Object.values(adjusted).reduce((s, v) => s + v, 0);
+    const out = {};
+    for (const key of Object.keys(adjusted)) {
+      out[key] = parseFloat((adjusted[key] / totalAdj).toFixed(4));
+    }
+    return out;
   }
 
   // Normalize so sum === 1.0
@@ -155,7 +266,7 @@ export const getAdaptiveWeights = (selectedPriorities = []) => {
  * optional free-text query, and emotional state.
  * This text is embedded to create a temporary vector for blending.
  */
-export const buildTemporarySemanticText = (priorities = [], rawQuery = "", emotionalState = "") => {
+export const buildTemporarySemanticText = (priorities = [], rawQuery = "", emotionalState = "", pillarWeights = null) => {
   const parts = [];
 
   // Map priority IDs to descriptive semantic phrases
@@ -167,6 +278,12 @@ export const buildTemporarySemanticText = (priorities = [], rawQuery = "", emoti
     shared_ambition:        "I want shared ambition, matching drive and goals, mutual growth mindset, high motivation, and aligned career trajectories",
     calm_communication:     "I value calm communication, gentle dialogue, patient conversations, thoughtful discussions, and peaceful interaction styles",
     long_term_stability:    "I am looking for long-term stability, commitment, future planning, relationship security, and consistent partnership",
+  };
+
+  const pillarSemanticMap = {
+    professional_alignment: semanticMap.professional_alignment,
+    lifestyle_sync:         semanticMap.lifestyle_sync,
+    emotional_readiness:    "I value emotional readiness, deep emotional resilience, steady commitment, and calm emotional connection",
   };
 
   // The user's own words lead: the pillar sentences are identical for every
@@ -183,6 +300,18 @@ export const buildTemporarySemanticText = (priorities = [], rawQuery = "", emoti
     }
   }
 
+  const normalizedPillars = pillarWeights ? normalizePillarWeights(pillarWeights) : null;
+  if (normalizedPillars && !arePillarWeightsDefault(normalizedPillars)) {
+    const emphasized = PILLAR_IDS
+      .filter((id) => normalizedPillars[id] > 35 && !priorities.includes(id))
+      .sort((a, b) => normalizedPillars[b] - normalizedPillars[a]);
+    for (const pillarId of emphasized) {
+      if (pillarSemanticMap[pillarId]) {
+        parts.push(pillarSemanticMap[pillarId]);
+      }
+    }
+  }
+
   if (emotionalState && emotionalState.trim()) {
     parts.push(`Current emotional state: ${emotionalState.trim()}`);
   }
@@ -195,26 +324,50 @@ export const MIN_QUERY_LENGTH = 3;
 export const MAX_QUERY_LENGTH = 200;
 
 /**
- * Validate a refinement request. A session is valid with pillars, with a
- * free-text query of at least MIN_QUERY_LENGTH characters, or with both.
+ * Validate a refinement request. A session is valid with priority chips, a
+ * free-text query of at least MIN_QUERY_LENGTH characters, customized pillar
+ * weights, or any combination.
  *
- * @returns {{ ok: true, priorities: string[], rawQuery: string } | { ok: false, error: string }}
+ * When `pillarWeights` is omitted (`undefined`), returns `{ ok, priorities, rawQuery }`
+ * for backwards compatibility with existing callers and tests.
  */
-export const validateRefinementInput = (selectedPriorities, rawQuery) => {
+export const validateRefinementInput = (selectedPriorities, rawQuery, pillarWeights = undefined) => {
   const validIds = PRIORITY_OPTIONS.map((p) => p.id);
   const priorities = (Array.isArray(selectedPriorities) ? selectedPriorities : [])
     .filter((p) => validIds.includes(p));
   const uniquePriorities = [...new Set(priorities)].slice(0, 3);
   const query = (typeof rawQuery === "string" ? rawQuery.trim() : "").slice(0, MAX_QUERY_LENGTH);
 
-  if (uniquePriorities.length === 0 && query.length < MIN_QUERY_LENGTH) {
+  let normalizedPillars = null;
+  if (pillarWeights !== undefined && pillarWeights !== null) {
+    normalizedPillars = normalizePillarWeights(pillarWeights);
+    if (!normalizedPillars) {
+      return {
+        ok: false,
+        error: "Invalid compatibility pillar percentages. Values must be non-negative and total 100%.",
+      };
+    }
+  }
+  const hasCustomPillars = Boolean(normalizedPillars && !arePillarWeightsDefault(normalizedPillars));
+
+  if (uniquePriorities.length === 0 && query.length < MIN_QUERY_LENGTH && !hasCustomPillars) {
     return {
       ok: false,
-      error: `Select a pillar or describe what you're looking for (at least ${MIN_QUERY_LENGTH} characters).`,
+      error: `Select a pillar, adjust compatibility pillar percentages, or describe what you're looking for (at least ${MIN_QUERY_LENGTH} characters).`,
     };
   }
 
-  return { ok: true, priorities: uniquePriorities, rawQuery: query };
+  if (pillarWeights === undefined) {
+    return { ok: true, priorities: uniquePriorities, rawQuery: query };
+  }
+
+  return {
+    ok: true,
+    priorities: uniquePriorities,
+    rawQuery: query,
+    pillarWeights: normalizedPillars || { ...DEFAULT_PILLAR_WEIGHTS },
+    hasCustomPillars,
+  };
 };
 
 /**
@@ -228,9 +381,10 @@ export const BLEND_RATIOS = {
   PILLARS_ONLY: 0.60,
 };
 
-export const getBlendRatio = ({ hasQuery, hasPriorities }) => {
-  if (hasQuery && !hasPriorities) return BLEND_RATIOS.TEXT_ONLY;
-  if (hasQuery && hasPriorities) return BLEND_RATIOS.TEXT_AND_PILLARS;
+export const getBlendRatio = ({ hasQuery, hasPriorities, hasCustomPillars = false }) => {
+  const hasPillarSignal = Boolean(hasPriorities || hasCustomPillars);
+  if (hasQuery && !hasPillarSignal) return BLEND_RATIOS.TEXT_ONLY;
+  if (hasQuery && hasPillarSignal) return BLEND_RATIOS.TEXT_AND_PILLARS;
   return BLEND_RATIOS.PILLARS_ONLY;
 };
 
@@ -277,6 +431,7 @@ export const rescoreSuggestions = (suggestions, adaptiveWeights) => {
 
   return suggestions.map(s => {
     const scores = s.local_scores || s;
+    const sg = (s.spider_graph_data && typeof s.spider_graph_data === "object") ? s.spider_graph_data : null;
 
     let numerator = 0;
     let denominator = 0;
@@ -285,9 +440,9 @@ export const rescoreSuggestions = (suggestions, adaptiveWeights) => {
       ["vector_similarity",         scores.vector_similarity],
       ["intent_tag_match",          scores.intent_tag_match],
       ["relationship_expectations", scores.relationship_expectations],
-      ["lifestyle_rhythm",          scores.lifestyle_rhythm],
-      ["professional_alignment",    scores.professional_alignment],
-      ["emotional_tone_match",      scores.emotional_tone_match],
+      ["lifestyle_rhythm",          scores.lifestyle_rhythm ?? sg?.lifestyle_sync],
+      ["professional_alignment",    scores.professional_alignment ?? sg?.professional_alignment],
+      ["emotional_tone_match",      scores.emotional_tone_match ?? sg?.emotional_readiness],
       ["preference_match",          scores.preference_match],
       ["personality_match",         scores.personality_match],
       ["contextual_match",          scores.contextual_match],

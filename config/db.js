@@ -154,6 +154,19 @@ export const testConnection = async () => {
     `);
     console.log("💳 Backfilling legacy plans allowed_features completed.");
 
+    // Dynamic columns verification for plans messaging_permissions column
+    console.log("💬 Verifying plans table messaging_permissions column...");
+    await pool.query(`
+      ALTER TABLE plans
+      ADD COLUMN IF NOT EXISTS messaging_permissions JSONB DEFAULT '{"male": true, "female": true}'::jsonb;
+    `);
+    await pool.query(`
+      UPDATE plans
+      SET messaging_permissions = '{"male": true, "female": true}'::jsonb
+      WHERE messaging_permissions IS NULL;
+    `);
+    console.log("💬 plans table messaging_permissions column successfully verified.");
+
     // Search-quota de-duplication: lets GET /search charge one search per set of
     // criteria rather than per request, now that searching is reactive.
     console.log("🔍 Verifying user_plans search signature columns...");

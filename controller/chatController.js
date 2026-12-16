@@ -341,6 +341,8 @@ import { checkContent, recordFlag } from "../services/contentModerationService.j
 import { unavailableSql, RECIPIENT_UNAVAILABLE_CODE } from "../utils/banRules.js";
 import { mutedPayload } from "../utils/moderationRules.js";
 import { getActiveMute } from "../services/autoModerationService.js";
+import { getUserPlanMessagingState } from "../services/planEligibilityService.js";
+import { MESSAGING_GENDER_BLOCKED_CODE } from "../utils/messagingPermissions.js";
 
 const recipientUnavailable = (res) =>
   res.status(403).json({
@@ -372,6 +374,16 @@ export const healthCheck = (req, res) => {
 // ---------------- Upload File ----------------
 export const uploadFile = async (req, res) => {
   try {
+    if (req.user?.id) {
+      const planState = await getUserPlanMessagingState(req.user.id);
+      if (planState.hasActivePlan && !planState.allowed) {
+        return res.status(403).json({
+          code: MESSAGING_GENDER_BLOCKED_CODE,
+          message: planState.reason,
+        });
+      }
+    }
+
     if (!req.file) {
       return res.status(400).json({ error: "No file received" });
     }
@@ -576,28 +588,23 @@ export const getAllMessages = async (req, res) => {
       return recipientUnavailable(res);
     }
 
-    // 🔐 PLAN + MESSAGE LIMIT CHECK
-    const planResult = await pool.query(
-      `
-      SELECT 
-        p.people_message_limit,
-        up.people_message_used
-      FROM user_plans up
-      JOIN plans p ON p.id = up.plan_id
-      WHERE up.user_id = $1
-        AND up.status = 'active'
-        AND up.expires_at > NOW()
-      `,
-      [sender_id],
-    );
+    // 🔐 PLAN + MESSAGING PERMISSION + MESSAGE LIMIT CHECK
+    const planState = await getUserPlanMessagingState(sender_id);
 
-    if (planResult.rows.length === 0) {
+    if (!planState.hasActivePlan) {
       return res.status(403).json({
         message: "No active plan found",
       });
     }
 
-    const { people_message_limit, people_message_used } = planResult.rows[0];
+    if (!planState.allowed) {
+      return res.status(403).json({
+        code: MESSAGING_GENDER_BLOCKED_CODE,
+        message: planState.reason,
+      });
+    }
+
+    const { people_message_limit, people_message_used } = planState;
 
     // 🚫 BLOCK IF LIMIT EXCEEDED (except unlimited = -1 AND limit check enabled)
     const configRes = await pool.query("SELECT check_message_limit FROM configurations LIMIT 1");
@@ -722,6 +729,15 @@ export const addReaction = async (req, res) => {
     );
     if (partnerCheck.rows[0]?.is_unavailable) {
       return recipientUnavailable(res);
+    }
+
+    const actorId = req.user?.id || user_id;
+    const planState = await getUserPlanMessagingState(actorId);
+    if (planState.hasActivePlan && !planState.allowed) {
+      return res.status(403).json({
+        code: MESSAGING_GENDER_BLOCKED_CODE,
+        message: planState.reason,
+      });
     }
 
     const { rows } = await pool.query(
