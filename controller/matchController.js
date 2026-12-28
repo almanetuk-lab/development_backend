@@ -23,6 +23,8 @@ import {
   blendEmbeddings,
   rescoreSuggestions,
   PRIORITY_OPTIONS,
+  COMPATIBILITY_PILLARS,
+  arePillarWeightsDefault,
   SESSION_TTL_MS,
   validateRefinementInput,
   getBlendRatio,
@@ -560,11 +562,13 @@ export const getSuggestions = async (req, res) => {
           }
           // Sessions created before blend_ratio was stored fall back to the pillar-only ratio.
           const storedRatio = Number(activeSession.generated_context?.blend_ratio);
+          const sessionPillars = activeSession.generated_context?.pillar_weights || null;
           const blendRatio = Number.isFinite(storedRatio) && storedRatio >= 0 && storedRatio <= 1
             ? storedRatio
             : getBlendRatio({
                 hasQuery: Boolean(activeSession.raw_query?.trim()),
                 hasPriorities: (activeSession.selected_priorities || []).length > 0,
+                hasCustomPillars: Boolean(sessionPillars && !arePillarWeightsDefault(sessionPillars)),
               });
           searchVector = `[${blendEmbeddings(permVector, tempEmb, blendRatio).join(",")}]`;
           maxDistance = MAX_DISTANCE_REFINED;
@@ -693,6 +697,7 @@ export const getSuggestions = async (req, res) => {
       let compMatrix = 70;
       let sentimentScore = 70;
       let lifestyleScore = 65;
+      let computedLocalScores = null;
 
       const safeParseJson = (field) => {
         if (!field) return null;
@@ -718,11 +723,11 @@ export const getSuggestions = async (req, res) => {
             sentiment_audit_parsed: candidateSentiment,
           };
 
-          const localScores = calculateLocalCompatibilityScores(currentUserProfile, candidateProfileFormatted);
+          computedLocalScores = calculateLocalCompatibilityScores(currentUserProfile, candidateProfileFormatted);
           
-          compMatrix = localScores?.relationship_expectations ?? 70;
-          sentimentScore = localScores?.emotional_tone_match ?? 70;
-          lifestyleScore = localScores?.lifestyle_rhythm ?? 65;
+          compMatrix = computedLocalScores?.relationship_expectations ?? 70;
+          sentimentScore = computedLocalScores?.emotional_tone_match ?? 70;
+          lifestyleScore = computedLocalScores?.lifestyle_rhythm ?? 65;
         } catch (scoreErr) {
           console.error(`❌ Error calculating hybrid ranking components for user ${row.user_id}:`, scoreErr.message);
         }
@@ -763,6 +768,11 @@ export const getSuggestions = async (req, res) => {
           relationship_expectations: compMatrix,
           emotional_tone_match: sentimentScore,
           lifestyle_rhythm: lifestyleScore,
+          professional_alignment: computedLocalScores?.professional_alignment ?? null,
+          intent_tag_match: computedLocalScores?.intent_tag_match ?? null,
+          preference_match: computedLocalScores?.preference_match ?? null,
+          personality_match: computedLocalScores?.personality_match ?? null,
+          contextual_match: computedLocalScores?.contextual_match ?? null,
           hybrid_score: finalMatchScore
         },
       };
@@ -863,6 +873,7 @@ export const getSuggestions = async (req, res) => {
         session_id: activeSession.id,
         selected_priorities: activeSession.selected_priorities,
         raw_query: activeSession.raw_query || null,
+        pillar_weights: activeSession.generated_context?.pillar_weights || null,
         expires_at: activeSession.expires_at,
       };
       console.log(`✅ Re-scored ${finalData.length} suggestions with adaptive weights`);
@@ -1421,48 +1432,62 @@ export const getCompatibilityStatus = async (req, res) => {
 export const setRefinedQuerySession = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { selected_priorities = [], raw_query = "", emotional_state = "" } = req.body;
+    const {
+      selected_priorities = [],
+      raw_query = "",
+      emotional_state = "",
+      pillar_weights = null,
+    } = req.body;
 
     console.log(`\n🔮 ═══════════════════════════════════════════`);
     console.log(`🔮 SET REFINEMENT SESSION for user ${userId}`);
-    // A session needs pillars, a free-text query, or both.
-    const validation = validateRefinementInput(selected_priorities, raw_query);
+    // A session needs priorities, customized pillar percentages, a free-text query, or any combination.
+    const validation = validateRefinementInput(selected_priorities, raw_query, pillar_weights);
     if (!validation.ok) {
       return res.status(400).json({ message: validation.error });
     }
-    const { priorities: cleanPriorities, rawQuery } = validation;
+    const { priorities: cleanPriorities, rawQuery, pillarWeights, hasCustomPillars } = validation;
     const hasQuery = rawQuery.length > 0;
-    console.log(`   priorities: ${cleanPriorities.join(", ") || "(none)"} | query: ${hasQuery ? `"${rawQuery}"` : "(none)"}`);
+    console.log(
+      `   priorities: ${cleanPriorities.join(", ") || "(none)"} | query: ${hasQuery ? `"${rawQuery}"` : "(none)"} | pillars: ${hasCustomPillars ? JSON.stringify(pillarWeights) : "(default)"}`
+    );
 
-    // 1. Compute adaptive weights (base weights when no pillars are selected)
-    const temporaryWeights = getAdaptiveWeights(cleanPriorities);
+    // 1. Compute adaptive weights (base weights when no priorities or custom pillars are selected)
+    const temporaryWeights = getAdaptiveWeights(cleanPriorities, pillarWeights);
     console.log("   adaptive weights:", temporaryWeights);
 
     // 2. Build temporary semantic text
-    const semanticText = buildTemporarySemanticText(cleanPriorities, rawQuery, emotional_state);
+    const semanticText = buildTemporarySemanticText(cleanPriorities, rawQuery, emotional_state, pillarWeights);
     console.log("   semantic text length:", semanticText.length);
 
     // 3. Generate temporary embedding via Gemini (returns null on failure)
     const queryTaskType = process.env.GEMINI_QUERY_TASK_TYPE?.trim() || undefined;
     let temporaryEmbedding = null;
-    try {
-      temporaryEmbedding = await generateEmbedding(semanticText, { taskType: queryTaskType });
-    } catch (embErr) {
-      console.warn("   ⚠️ temp embedding generation threw:", embErr.message);
+    if (semanticText) {
+      try {
+        temporaryEmbedding = await generateEmbedding(semanticText, { taskType: queryTaskType });
+      } catch (embErr) {
+        console.warn("   ⚠️ temp embedding generation threw:", embErr.message);
+      }
     }
     const embeddingApplied = Array.isArray(temporaryEmbedding) && temporaryEmbedding.length > 0;
     console.log(`   ${embeddingApplied ? "✅" : "⚠️"} temporary embedding ${embeddingApplied ? `generated, dim: ${temporaryEmbedding.length}` : "unavailable"}`);
 
     // A text-only search is nothing but the embedding — saving it without one
     // would silently return the unchanged list.
-    if (!embeddingApplied && cleanPriorities.length === 0) {
+    if (!embeddingApplied && cleanPriorities.length === 0 && !hasCustomPillars) {
       return res.status(502).json({
         code: "SEARCH_EMBEDDING_UNAVAILABLE",
         message: "Search is temporarily unavailable. Please try again in a moment.",
       });
     }
 
-    const blendRatio = getBlendRatio({ hasQuery, hasPriorities: cleanPriorities.length > 0 });
+    const blendRatio = getBlendRatio({
+      hasQuery,
+      hasPriorities: cleanPriorities.length > 0,
+      hasCustomPillars,
+    });
+    const storedPillarWeights = hasCustomPillars ? pillarWeights : null;
 
     // 4. Expire old sessions for this user
     await pool.query(
@@ -1487,6 +1512,7 @@ export const setRefinedQuerySession = async (req, res) => {
           temporary_embedding: embeddingApplied ? temporaryEmbedding : null,
           blend_ratio: blendRatio,
           task_type: queryTaskType || null,
+          pillar_weights: storedPillarWeights,
         }),
         JSON.stringify(temporaryWeights),
         expiresAt,
@@ -1503,11 +1529,13 @@ export const setRefinedQuerySession = async (req, res) => {
         id: session.id,
         selected_priorities: cleanPriorities,
         raw_query: rawQuery || null,
+        pillar_weights: storedPillarWeights,
         temporary_weights: temporaryWeights,
         created_at: session.created_at,
         expires_at: session.expires_at,
       },
       priority_options: PRIORITY_OPTIONS,
+      compatibility_pillars: COMPATIBILITY_PILLARS,
     });
   } catch (error) {
     console.error("❌ setRefinedQuerySession Error:", error);
@@ -1524,7 +1552,9 @@ export const getActiveRefinedQuerySession = async (req, res) => {
     const userId = req.user.id;
 
     const result = await pool.query(
-      `SELECT id, selected_priorities, emotional_state, raw_query, temporary_weights, created_at, expires_at
+      `SELECT id, selected_priorities, emotional_state, raw_query, temporary_weights,
+              generated_context->'pillar_weights' AS pillar_weights,
+              created_at, expires_at
        FROM refined_query_sessions
        WHERE user_id = $1 AND expires_at > NOW()
        ORDER BY created_at DESC LIMIT 1`,
@@ -1532,13 +1562,19 @@ export const getActiveRefinedQuerySession = async (req, res) => {
     );
 
     if (result.rows.length === 0) {
-      return res.status(200).json({ active: false, session: null, priority_options: PRIORITY_OPTIONS });
+      return res.status(200).json({
+        active: false,
+        session: null,
+        priority_options: PRIORITY_OPTIONS,
+        compatibility_pillars: COMPATIBILITY_PILLARS,
+      });
     }
 
     return res.status(200).json({
       active: true,
       session: result.rows[0],
       priority_options: PRIORITY_OPTIONS,
+      compatibility_pillars: COMPATIBILITY_PILLARS,
     });
   } catch (error) {
     console.error("❌ getActiveRefinedQuerySession Error:", error);

@@ -13,6 +13,9 @@ import {
   getBlendRatio,
   rescoreSuggestions,
   validateRefinementInput,
+  normalizePillarWeights,
+  arePillarWeightsDefault,
+  DEFAULT_PILLAR_WEIGHTS,
   BLEND_RATIOS,
   MAX_QUERY_LENGTH,
   MAX_DISTANCE_DEFAULT,
@@ -138,6 +141,87 @@ const rescored = rescoreSuggestions(
 );
 assertEqual(rescored.map((s) => s.user_id), [2, 1], "re-ranked by adjusted score");
 assertTrue(rescored.every((s) => s.is_refined === true), "marked as refined");
+
+/* ── pillar weights normalization & refinement ────────────────────────────── */
+console.log("\n📦 pillar weights (3 radar pillars)");
+
+assertEqual(normalizePillarWeights(null), null, "null pillar weights rejected");
+assertEqual(normalizePillarWeights({ professional_alignment: 0, lifestyle_sync: 0, emotional_readiness: 0 }), null, "all-zero pillar weights rejected");
+assertEqual(normalizePillarWeights({ professional_alignment: -10, lifestyle_sync: 60, emotional_readiness: 50 }), null, "negative pillar weight rejected");
+
+const normalizedSplit = normalizePillarWeights({
+  professional_alignment: 1,
+  lifestyle_sync: 1,
+  emotional_readiness: 1,
+});
+assertEqual(
+  Object.values(normalizedSplit).reduce((s, v) => s + v, 0),
+  100,
+  "equal raw weights normalize to integer sum 100"
+);
+assertEqual(arePillarWeightsDefault(DEFAULT_PILLAR_WEIGHTS), true, "default pillar weights detected");
+assertEqual(
+  arePillarWeightsDefault({ professional_alignment: 60, lifestyle_sync: 20, emotional_readiness: 20 }),
+  false,
+  "custom pillar weights detected"
+);
+
+const customValidation = validateRefinementInput(
+  [],
+  "",
+  { professional_alignment: 70, lifestyle_sync: 20, emotional_readiness: 10 }
+);
+assertEqual(customValidation.ok, true, "custom pillar weights alone accepted");
+assertEqual(customValidation.hasCustomPillars, true, "hasCustomPillars flagged");
+
+const defaultOnlyValidation = validateRefinementInput([], "", DEFAULT_PILLAR_WEIGHTS);
+assertEqual(defaultOnlyValidation.ok, false, "default pillar weights with no priorities/text rejected");
+
+const invalidPillarValidation = validateRefinementInput(["lifestyle_sync"], "", { professional_alignment: -5, lifestyle_sync: 50, emotional_readiness: 55 });
+assertEqual(invalidPillarValidation.ok, false, "invalid pillar weights rejected even with priorities");
+
+const profFocusedWeights = getAdaptiveWeights([], {
+  professional_alignment: 80,
+  lifestyle_sync: 10,
+  emotional_readiness: 10,
+});
+assertTrue(close(Object.values(profFocusedWeights).reduce((s, v) => s + v, 0), 1, 1e-3), "pillar-adjusted weights sum to 1");
+assertTrue(
+  profFocusedWeights.professional_alignment > base.professional_alignment * 4,
+  "professional_alignment weight boosts strongly when set to 80%"
+);
+
+const pillarText = buildTemporarySemanticText([], "", "", {
+  professional_alignment: 75,
+  lifestyle_sync: 15,
+  emotional_readiness: 10,
+});
+assertTrue(pillarText.includes("professional alignment"), "emphasized pillar adds semantic text");
+
+assertEqual(
+  getBlendRatio({ hasQuery: true, hasPriorities: false, hasCustomPillars: true }),
+  BLEND_RATIOS.TEXT_AND_PILLARS,
+  "text + custom pillars uses TEXT_AND_PILLARS blend ratio"
+);
+
+const pillarRescored = rescoreSuggestions(
+  [
+    {
+      user_id: 1,
+      compatibility_score: 70,
+      local_scores: { vector_similarity: 70 },
+      spider_graph_data: { professional_alignment: 95, lifestyle_sync: 40, emotional_readiness: 40 },
+    },
+    {
+      user_id: 2,
+      compatibility_score: 75,
+      local_scores: { vector_similarity: 70 },
+      spider_graph_data: { professional_alignment: 40, lifestyle_sync: 95, emotional_readiness: 95 },
+    },
+  ],
+  profFocusedWeights
+);
+assertEqual(pillarRescored.map((s) => s.user_id), [1, 2], "spider_graph_data fallback re-ranks candidates by emphasized pillar");
 
 /* ── summary ──────────────────────────────────────────────────────────────── */
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed\n`);

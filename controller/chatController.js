@@ -341,6 +341,12 @@ import { checkContent, recordFlag } from "../services/contentModerationService.j
 import { unavailableSql, RECIPIENT_UNAVAILABLE_CODE } from "../utils/banRules.js";
 import { mutedPayload } from "../utils/moderationRules.js";
 import { getActiveMute } from "../services/autoModerationService.js";
+import { getUserPlanMessagingState } from "../services/planEligibilityService.js";
+import { MESSAGING_GENDER_BLOCKED_CODE } from "../utils/messagingPermissions.js";
+import {
+  ConversationLimitError,
+  executeWithConversationLimits,
+} from "../services/conversationLimitService.js";
 
 const recipientUnavailable = (res) =>
   res.status(403).json({
@@ -372,6 +378,16 @@ export const healthCheck = (req, res) => {
 // ---------------- Upload File ----------------
 export const uploadFile = async (req, res) => {
   try {
+    if (req.user?.id) {
+      const planState = await getUserPlanMessagingState(req.user.id);
+      if (planState.hasActivePlan && !planState.allowed) {
+        return res.status(403).json({
+          code: MESSAGING_GENDER_BLOCKED_CODE,
+          message: planState.reason,
+        });
+      }
+    }
+
     if (!req.file) {
       return res.status(400).json({ error: "No file received" });
     }
@@ -576,28 +592,23 @@ export const getAllMessages = async (req, res) => {
       return recipientUnavailable(res);
     }
 
-    // 🔐 PLAN + MESSAGE LIMIT CHECK
-    const planResult = await pool.query(
-      `
-      SELECT 
-        p.people_message_limit,
-        up.people_message_used
-      FROM user_plans up
-      JOIN plans p ON p.id = up.plan_id
-      WHERE up.user_id = $1
-        AND up.status = 'active'
-        AND up.expires_at > NOW()
-      `,
-      [sender_id],
-    );
+    // 🔐 PLAN + MESSAGING PERMISSION + MESSAGE LIMIT CHECK
+    const planState = await getUserPlanMessagingState(sender_id);
 
-    if (planResult.rows.length === 0) {
+    if (!planState.hasActivePlan) {
       return res.status(403).json({
         message: "No active plan found",
       });
     }
 
-    const { people_message_limit, people_message_used } = planResult.rows[0];
+    if (!planState.allowed) {
+      return res.status(403).json({
+        code: MESSAGING_GENDER_BLOCKED_CODE,
+        message: planState.reason,
+      });
+    }
+
+    const { people_message_limit, people_message_used } = planState;
 
     // 🚫 BLOCK IF LIMIT EXCEEDED (except unlimited = -1 AND limit check enabled)
     const configRes = await pool.query("SELECT check_message_limit FROM configurations LIMIT 1");
@@ -619,16 +630,29 @@ export const getAllMessages = async (req, res) => {
     const moderation = checkContent(content);
 
     // ✅ SAVE MESSAGE
-    const { rows } = await pool.query(
-      `
-      INSERT INTO messages (sender_id, receiver_id, content, attachment_url, is_read, is_ai_generated, is_flagged)
-      VALUES ($1, $2, $3, $4, FALSE, FALSE, $5)
-      RETURNING *
-      `,
-      [sender_id, receiver_id, content, attachment_url, moderation.isFlagged],
+    const savedMessage = await executeWithConversationLimits(
+      sender_id,
+      receiver_id,
+      async (client, _plan) => {
+        const { rows } = await client.query(
+          `
+          INSERT INTO messages (
+            sender_id,
+            receiver_id,
+            content,
+            attachment_url,
+            is_read,
+            is_ai_generated,
+            is_flagged
+          )
+          VALUES ($1, $2, $3, $4, FALSE, FALSE, $5)
+          RETURNING *
+          `,
+          [sender_id, receiver_id, content, attachment_url, moderation.isFlagged],
+        );
+        return rows[0];
+      },
     );
-
-    const savedMessage = rows[0];
     if (moderation.isFlagged) {
       recordFlag(savedMessage, moderation.matchedWords, moderation.severity).catch((err) =>
         console.error("❌ Failed to record moderation flag:", err.message),
@@ -687,6 +711,12 @@ export const getAllMessages = async (req, res) => {
 
     return res.status(201).json(savedMessage);
   } catch (error) {
+    if (error instanceof ConversationLimitError) {
+      return res.status(403).json({
+        code: error.code,
+        message: error.message,
+      });
+    }
     console.error("❌ Message send error:", error.message);
     return res.status(500).json({ error: "Failed to send message" });
   }
@@ -722,6 +752,15 @@ export const addReaction = async (req, res) => {
     );
     if (partnerCheck.rows[0]?.is_unavailable) {
       return recipientUnavailable(res);
+    }
+
+    const actorId = req.user?.id || user_id;
+    const planState = await getUserPlanMessagingState(actorId);
+    if (planState.hasActivePlan && !planState.allowed) {
+      return res.status(403).json({
+        code: MESSAGING_GENDER_BLOCKED_CODE,
+        message: planState.reason,
+      });
     }
 
     const { rows } = await pool.query(

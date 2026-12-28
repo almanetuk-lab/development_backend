@@ -6,6 +6,7 @@ import { logAuditEvent } from "../utils/auditLogger.js";
 import { generateAndCacheCompatibility } from "../controller/matchController.js";
 import { createNotification } from "../controller/notificationController.js";
 import { checkContent, recordFlag } from "./contentModerationService.js";
+import { evaluateMessagingPermission } from "../utils/messagingPermissions.js";
 import { unavailableSql } from "../utils/banRules.js";
 import { activeMuteSql } from "../utils/moderationRules.js";
 
@@ -533,15 +534,21 @@ const emitAiError = (toUserIds, { code, message, context }) => {
 const consumePlanQuota = async (userId) => {
   try {
     const { rows } = await pool.query(
-      `SELECT p.people_message_limit, up.people_message_used
+      `SELECT p.people_message_limit, p.messaging_permissions, up.people_message_used, pr.gender AS user_gender
        FROM user_plans up
        JOIN plans p ON p.id = up.plan_id
-       WHERE up.user_id = $1 AND up.status = 'active' AND up.expires_at > NOW()`,
+       LEFT JOIN profiles pr ON pr.user_id = up.user_id
+       WHERE up.user_id = $1 AND up.status = 'active' AND up.expires_at > NOW()
+       ORDER BY up.expires_at DESC
+       LIMIT 1`,
       [userId]
     );
     if (rows.length === 0) return false;
 
-    const { people_message_limit, people_message_used } = rows[0];
+    const { people_message_limit, people_message_used, messaging_permissions, user_gender } = rows[0];
+    const messagingEval = evaluateMessagingPermission(messaging_permissions, user_gender);
+    if (!messagingEval.allowed) return false;
+
     if (people_message_limit === -1) return true; // unlimited
     if (people_message_used >= people_message_limit) return false; // exhausted
 
