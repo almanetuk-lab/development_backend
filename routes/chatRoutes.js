@@ -10,10 +10,10 @@ import { sendMessageSchema, addReactionSchema, getMessagesParamsSchema, getMessa
 const router = express.Router();
 
 
-router.get("/api/chats/recent/:myUserId", validateAccessToken, checkFeatureGuard("message"), getRecentChats);         
+router.get("/api/chats/recent/:myUserId", validateAccessToken, getRecentChats);
 router.post("/api/chat/upload", validateAccessToken, checkFeatureGuard("message"), upload.single("file"), uploadFile);   //
 router.get("/api/users", validateAccessToken, getAllUsers); 
-router.get("/api/messages/:userId", validateAccessToken, checkFeatureGuard("message"), validate(getMessagesParamsSchema, "params"), getMessagesForUser); 
+router.get("/api/messages/:userId", validateAccessToken, validate(getMessagesParamsSchema, "params"), getMessagesForUser);
 router.get("/api/chat/mute-status", validateAccessToken, checkFeatureGuard("message"), getMuteStatus); // Auto-moderation mute state
 router.post("/api/messages", validateAccessToken, checkFeatureGuard("message"), validate(sendMessageSchema), getAllMessages); // 
 router.post("/api/reactions", validateAccessToken, checkFeatureGuard("message"), validate(addReactionSchema), addReaction);    //

@@ -343,6 +343,10 @@ import { mutedPayload } from "../utils/moderationRules.js";
 import { getActiveMute } from "../services/autoModerationService.js";
 import { getUserPlanMessagingState } from "../services/planEligibilityService.js";
 import { MESSAGING_GENDER_BLOCKED_CODE } from "../utils/messagingPermissions.js";
+import {
+  ConversationLimitError,
+  executeWithConversationLimits,
+} from "../services/conversationLimitService.js";
 
 const recipientUnavailable = (res) =>
   res.status(403).json({
@@ -626,16 +630,29 @@ export const getAllMessages = async (req, res) => {
     const moderation = checkContent(content);
 
     // ✅ SAVE MESSAGE
-    const { rows } = await pool.query(
-      `
-      INSERT INTO messages (sender_id, receiver_id, content, attachment_url, is_read, is_ai_generated, is_flagged)
-      VALUES ($1, $2, $3, $4, FALSE, FALSE, $5)
-      RETURNING *
-      `,
-      [sender_id, receiver_id, content, attachment_url, moderation.isFlagged],
+    const savedMessage = await executeWithConversationLimits(
+      sender_id,
+      receiver_id,
+      async (client, _plan) => {
+        const { rows } = await client.query(
+          `
+          INSERT INTO messages (
+            sender_id,
+            receiver_id,
+            content,
+            attachment_url,
+            is_read,
+            is_ai_generated,
+            is_flagged
+          )
+          VALUES ($1, $2, $3, $4, FALSE, FALSE, $5)
+          RETURNING *
+          `,
+          [sender_id, receiver_id, content, attachment_url, moderation.isFlagged],
+        );
+        return rows[0];
+      },
     );
-
-    const savedMessage = rows[0];
     if (moderation.isFlagged) {
       recordFlag(savedMessage, moderation.matchedWords, moderation.severity).catch((err) =>
         console.error("❌ Failed to record moderation flag:", err.message),
@@ -694,6 +711,12 @@ export const getAllMessages = async (req, res) => {
 
     return res.status(201).json(savedMessage);
   } catch (error) {
+    if (error instanceof ConversationLimitError) {
+      return res.status(403).json({
+        code: error.code,
+        message: error.message,
+      });
+    }
     console.error("❌ Message send error:", error.message);
     return res.status(500).json({ error: "Failed to send message" });
   }
