@@ -9,6 +9,13 @@ import {
   invalidateMyMatchesConfigCache,
   validateMyMatchesConfig,
 } from "../services/myMatchesScoringService.js";
+import {
+  DEFAULT_STRIPE_CONFIG,
+  SUPPORTED_CURRENCIES,
+  getStripeConfig,
+  invalidateStripeConfigCache,
+  validateStripeConfig,
+} from "../services/stripeConfigService.js";
 
 // 🔹 Update member approval setting
 export const updateMemberApproval = async (req, res) => {
@@ -129,6 +136,56 @@ export const updateMyMatchesSettings = async (req, res) => {
     });
   } catch (error) {
     console.error("Update My Matches settings error:", error);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+// 🔹 Get Stripe Checkout & payment add-on settings
+export const getStripeSettings = async (req, res) => {
+  try {
+    const config = await getStripeConfig();
+    return res.json({
+      config,
+      defaults: DEFAULT_STRIPE_CONFIG,
+      meta: {
+        currencies: SUPPORTED_CURRENCIES,
+      },
+    });
+  } catch (error) {
+    console.error("Get Stripe settings error:", error);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+// 🔹 Update Stripe Checkout & payment add-on settings
+export const updateStripeSettings = async (req, res) => {
+  try {
+    const validation = validateStripeConfig(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ message: validation.error });
+    }
+
+    const { config } = validation;
+    await pool.query(
+      `UPDATE configurations SET stripe_config = $1::jsonb WHERE id = 1`,
+      [JSON.stringify(config)]
+    );
+
+    invalidateStripeConfigCache();
+
+    const adminId = req.admin?.id || req.admin?.adminId || null;
+    logAuditEvent(adminId, "STRIPE_CONFIG_UPDATE", config, req);
+
+    return res.json({
+      success: true,
+      message: "Stripe payment settings updated successfully",
+      config,
+      meta: {
+        currencies: SUPPORTED_CURRENCIES,
+      },
+    });
+  } catch (error) {
+    console.error("Update Stripe settings error:", error);
     return res.status(500).json({ message: "Server error" });
   }
 };

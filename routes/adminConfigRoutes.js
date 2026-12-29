@@ -4,6 +4,8 @@ import {
   updateMemberApproval,
   getMyMatchesSettings,
   updateMyMatchesSettings,
+  getStripeSettings,
+  updateStripeSettings,
 } from "../controller/adminConfigController.js";
 import { verifyAdminToken } from "../middleware/verifyAdminToken.js";
 
@@ -14,5 +16,8 @@ router.put("/update-member-approval",verifyAdminToken,updateMemberApproval); // 
 
 router.get("/my-matches-config", verifyAdminToken, getMyMatchesSettings);
 router.put("/my-matches-config", verifyAdminToken, updateMyMatchesSettings);
+
+router.get("/stripe-config", verifyAdminToken, getStripeSettings);
+router.put("/stripe-config", verifyAdminToken, updateStripeSettings);
 
 export default router;

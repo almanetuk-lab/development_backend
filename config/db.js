@@ -299,7 +299,8 @@ export const testConnection = async () => {
       );
 
       ALTER TABLE configurations
-        ADD COLUMN IF NOT EXISTS my_matches_config JSONB;
+        ADD COLUMN IF NOT EXISTS my_matches_config JSONB,
+        ADD COLUMN IF NOT EXISTS stripe_config JSONB;
     `);
     console.log("🗑️ Account deletion schema verified.");
   } catch (err) {

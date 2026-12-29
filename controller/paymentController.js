@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { pool } from "../config/db.js";
+import { getStripeConfig, buildStripeSessionOptions } from "../services/stripeConfigService.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -39,7 +40,7 @@ export const fulfillPayment = async (session) => {
       VALUES ($1, $2, $3, $4, $5, $6, 'success')
       RETURNING id
       `,
-      [user_id, plan_id, planName, planPrice, currency, session.id]
+      [user_id, plan_id, planName, session.amount_total != null ? amount : planPrice, currency, session.id]
     );
     payment_id = newPayment.rows[0].id;
   } else {
@@ -124,6 +125,9 @@ export const createCheckoutSession = async (req, res) => {
     }
 
     const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
+    const stripeConfig = await getStripeConfig();
+    const checkoutCurrency = stripeConfig.currency || "gbp";
+    const dbCurrency = checkoutCurrency.toUpperCase();
 
     // Direct activation for Free Tiers (Price = 0)
     if (Number(plan.price) === 0) {
@@ -133,10 +137,10 @@ export const createCheckoutSession = async (req, res) => {
       const newPayment = await pool.query(
         `
         INSERT INTO payments (user_id, plan_id, plan_name, amount, currency, stripe_session_id, status)
-        VALUES ($1, $2, $3, 0, 'GBP', $4, 'success')
+        VALUES ($1, $2, $3, 0, $4, $5, 'success')
         RETURNING id
         `,
-        [user_id, plan.id, plan.name, dummySessionId]
+        [user_id, plan.id, plan.name, dbCurrency, dummySessionId]
       );
       const payment_id = newPayment.rows[0].id;
       const duration = Number(plan.duration) || 30;
@@ -169,13 +173,14 @@ export const createCheckoutSession = async (req, res) => {
       line_items: [
         {
           price_data: {
-            currency: "gbp",
+            currency: checkoutCurrency,
             product_data: { name: plan.name },
             unit_amount: Math.round(Number(plan.price) * 100),
           },
           quantity: 1,
         },
       ],
+      ...buildStripeSessionOptions(stripeConfig),
       success_url: `${frontendUrl}/payment-success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${frontendUrl}/payment-failed`,
       metadata: {
@@ -189,9 +194,9 @@ export const createCheckoutSession = async (req, res) => {
       `
       INSERT INTO payments
       (user_id, plan_id, plan_name, amount, currency, stripe_session_id, status)
-      VALUES ($1, $2, $3, $4, 'GBP', $5, 'pending')
+      VALUES ($1, $2, $3, $4, $5, $6, 'pending')
       `,
-      [user_id, plan.id, plan.name, plan.price, session.id]
+      [user_id, plan.id, plan.name, plan.price, dbCurrency, session.id]
     );
 
     res.json({ url: session.url });
