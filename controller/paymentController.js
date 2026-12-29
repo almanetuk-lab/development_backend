@@ -170,6 +170,7 @@ export const createCheckoutSession = async (req, res) => {
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
+      customer_creation: "always",
       line_items: [
         {
           price_data: {
@@ -279,7 +280,22 @@ export const stripeWebhook = async (req, res) => {
 };
 
 /* ======================================================
-   4) PAYMENT HISTORY
+   4) CUSTOMER PORTAL URL (ADMIN-CONFIGURED)
+====================================================== */
+export const getCustomerPortalConfig = async (req, res) => {
+  try {
+    const stripeConfig = await getStripeConfig();
+    return res.json({
+      customer_portal_url: stripeConfig.customer_portal_url || "",
+    });
+  } catch (err) {
+    console.error("❌ Fetch customer portal URL error:", err);
+    return res.status(500).json({ message: "Failed to load customer portal configuration" });
+  }
+};
+
+/* ======================================================
+   5) PAYMENT HISTORY
 ====================================================== */
 export const getUserPayments = async (req, res) => {
   const { user_id } = req.params;

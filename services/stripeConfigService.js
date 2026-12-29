@@ -32,6 +32,7 @@ export const DEFAULT_STRIPE_CONFIG = Object.freeze({
   terms_of_service_consent: false,
   billing_address_collection: "",
   payment_method_configuration: "",
+  customer_portal_url: "https://billing.stripe.com/p/login/5kQ9AVd8qe1lgsmfSQ0Jq00",
 });
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -73,6 +74,21 @@ export function normalizeStripeConfig(raw) {
       : "";
   const payment_method_configuration = /^pmc_[A-Za-z0-9_]+$/.test(rawPmc) ? rawPmc : "";
 
+  let customer_portal_url = DEFAULT_STRIPE_CONFIG.customer_portal_url;
+  if (typeof src.customer_portal_url === "string") {
+    const trimmedPortal = src.customer_portal_url.trim();
+    if (trimmedPortal === "") {
+      customer_portal_url = "";
+    } else {
+      try {
+        const u = new URL(trimmedPortal);
+        if (u.protocol === "https:") customer_portal_url = trimmedPortal;
+      } catch {
+        // keep default if malformed
+      }
+    }
+  }
+
   return {
     currency,
     allow_promotion_codes: toBool(src.allow_promotion_codes, DEFAULT_STRIPE_CONFIG.allow_promotion_codes),
@@ -82,6 +98,7 @@ export function normalizeStripeConfig(raw) {
     terms_of_service_consent: toBool(src.terms_of_service_consent, DEFAULT_STRIPE_CONFIG.terms_of_service_consent),
     billing_address_collection,
     payment_method_configuration,
+    customer_portal_url,
   };
 }
 
@@ -113,6 +130,21 @@ export function validateStripeConfig(input) {
     };
   }
 
+  const portalUrl =
+    input.customer_portal_url !== undefined
+      ? String(input.customer_portal_url).trim()
+      : DEFAULT_STRIPE_CONFIG.customer_portal_url;
+  if (portalUrl) {
+    try {
+      const parsed = new URL(portalUrl);
+      if (parsed.protocol !== "https:") {
+        return { ok: false, error: "Customer Portal URL must start with https://" };
+      }
+    } catch {
+      return { ok: false, error: "Customer Portal URL must be a valid https:// URL or left blank." };
+    }
+  }
+
   return {
     ok: true,
     config: normalizeStripeConfig({
@@ -120,6 +152,7 @@ export function validateStripeConfig(input) {
       currency,
       billing_address_collection: billingAddr,
       payment_method_configuration: pmc,
+      customer_portal_url: portalUrl,
     }),
   };
 }
