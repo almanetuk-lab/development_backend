@@ -23,16 +23,11 @@
  */
 
 import { pool } from "../config/db.js";
-import {
-  extractIntentTags,
-  enrichContextualMetadata
-} from "./geminiService.js";
+import { analyzeProfileUnified } from "./unifiedProfileAiService.js";
 import {
   buildSemanticProfileText,
   generateEmbedding
 } from "./embeddingService.js";
-import { extractProfessionalEntities } from "./entityRecognitionService.js";
-import { analyzeSentimentAndTone } from "./sentimentAuditService.js";
 import { isSentimentAuditEnabled } from "../config/sentimentConfig.js";
 import { generateSpiderGraphData } from "./spiderGraphService.js";
 import { evaluateProfileCompleteness } from "../utils/profileCompleteness.js";
@@ -327,59 +322,22 @@ export const recalculateUserVector = async (
       about_me: profile.about_me,
     };
 
-    // ── Step 2: NER — Normalized Professional Entities ────────────────────────
-    let normalized_entities = null;
-    console.log(`🤖 [VectorRecalc] Step 2: Extracting NER entities...`);
-    try {
-      normalized_entities = await extractProfessionalEntities(profileData, prompts);
-      stats.normalized_entities = true;
-      console.log(`   ✓ NER: career_tier=${normalized_entities?.career_tier}, industry=${normalized_entities?.industry_cluster}`);
-    } catch (nerErr) {
-      console.error(`   ✗ NER extraction failed (non-fatal):`, nerErr.message);
-    }
+    // ── Steps 2–5a (Unified 1 Gemini text call) ─────────────────────────────
+    const unifiedAi = await analyzeProfileUnified(profileData, prompts, {
+      includeSentiment: isSentimentAuditEnabled(),
+      includeTwin: false,
+    });
+    const normalized_entities = unifiedAi.normalized_entities;
+    const intent_tags = unifiedAi.intent_tags;
+    const confidence_score = unifiedAi.confidence_score;
+    const contextual_tags = unifiedAi.contextual_tags;
+    const sentiment_audit = unifiedAi.sentiment_audit;
 
-    // ── Step 3: Intent Tags + Confidence Score ────────────────────────────────
-    let intent_tags = null;
-    let confidence_score = null;
-    console.log(`🤖 [VectorRecalc] Step 3: Extracting intent tags...`);
-    try {
-      const geminiResult = await extractIntentTags(profileData, prompts);
-      intent_tags = geminiResult.intent_tags;
-      confidence_score = geminiResult.confidence_score;
-      stats.intent_tags = true;
-      console.log(`   ✓ Intent tags: ${JSON.stringify(intent_tags)}`);
-      console.log(`   ✓ Confidence score: ${confidence_score}`);
-    } catch (intentErr) {
-      console.error(`   ✗ Intent tag extraction failed (non-fatal):`, intentErr.message);
-    }
-
-    // ── Step 4: Contextual Metadata Enrichment ────────────────────────────────
-    let contextual_tags = null;
-    console.log(`🤖 [VectorRecalc] Step 4: Enriching contextual metadata...`);
-    try {
-      contextual_tags = await enrichContextualMetadata(profileData, prompts);
-      stats.contextual_tags = true;
-      console.log(`   ✓ Contextual: city_energy=${contextual_tags?.city_energy}, pressure=${contextual_tags?.career_pressure}`);
-    } catch (ctxErr) {
-      console.error(`   ✗ Contextual metadata failed (non-fatal):`, ctxErr.message);
-    }
-
-    // ── Step 5: Sentiment Audit (feature-flag gated) ──────────────────────────
-    let sentiment_audit = null;
+    stats.normalized_entities = Boolean(normalized_entities);
+    stats.intent_tags = Boolean(intent_tags);
+    stats.contextual_tags = Boolean(contextual_tags);
     if (isSentimentAuditEnabled()) {
-      console.log(`🧠 [VectorRecalc] Step 5a: Running sentiment audit...`);
-      try {
-        sentiment_audit = await analyzeSentimentAndTone(profile, prompts);
-        stats.sentiment_audit = true;
-        console.log(`   ✓ Sentiment: tone=${sentiment_audit?.primary_tone}, stress=${sentiment_audit?.stress_level}, resilience=${sentiment_audit?.emotional_resilience}`);
-        if (sentiment_audit?.is_default) {
-          console.log(`   ⚠️  Sentiment returned DEFAULT values (Gemini fallback or empty input)`);
-        }
-      } catch (sentErr) {
-        console.error(`   ✗ Sentiment audit failed (non-fatal):`, sentErr.message);
-      }
-    } else {
-      console.log(`ℹ️  [VectorRecalc] Step 5a: Sentiment audit SKIPPED (ENABLE_SENTIMENT_AUDIT not true)`);
+      stats.sentiment_audit = Boolean(sentiment_audit);
     }
 
     // ── Step 5b: Semantic Text + Embedding ───────────────────────────────────

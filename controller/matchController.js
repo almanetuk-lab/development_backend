@@ -879,9 +879,10 @@ export const getSuggestions = async (req, res) => {
       console.log(`✅ Re-scored ${finalData.length} suggestions with adaptive weights`);
     }
 
-    // 4. Background pre-generation for top 5 matches
-    if (finalData.length > 0) {
-      const topMatches = finalData.slice(0, 5);
+    // 4. Background pre-generation for top matches (default 2 to conserve AI quota)
+    const pregenLimit = Math.max(0, Number(process.env.SUGGESTIONS_PREGEN_LIMIT ?? 2));
+    if (finalData.length > 0 && pregenLimit > 0) {
+      const topMatches = finalData.slice(0, pregenLimit);
       console.log(`🧬 Suggestions API: Pre-generating compatibility in background for top ${topMatches.length} matches...`);
       for (const match of topMatches) {
         generateAndCacheCompatibility(userId, match.user_id).catch((err) => {

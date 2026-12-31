@@ -9,12 +9,12 @@ dotenv.config();
  * Default flat budrnout curvdde — used when no historical data is available.
  * Values represent estimated stress intensity per month (0–100).
  */
-const DEFAULT_BURNOUT_CURVE = {
+export const DEFAULT_BURNOUT_CURVE = {
   jan: 40, feb: 40, mar: 40, apr: 40, may: 40, jun: 40,
   jul: 40, aug: 40, sep: 40, oct: 40, nov: 40, dec: 40
 };
 
-const DEFAULT_TWIN_STATE = {
+export const DEFAULT_TWIN_STATE = {
   professional_ambition: "N/A",
   lifestyle_rhythms: "N/A",
   emotional_architecture: "N/A",
@@ -48,7 +48,7 @@ const extractJsonFromText = (text) => {
  * Validates and normalises a burnout curve object.
  * Returns the curve if all 12 months are present, otherwise null.
  */
-const validateBurnoutCurve = (curve) => {
+export const validateBurnoutCurve = (curve) => {
   if (!curve || typeof curve !== "object") return null;
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   const hasAll = MONTHS.every(m => typeof curve[m] === "number");
@@ -57,6 +57,71 @@ const validateBurnoutCurve = (curve) => {
   const normalised = {};
   MONTHS.forEach(m => { normalised[m] = Math.min(100, Math.max(0, Math.round(curve[m]))); });
   return normalised;
+};
+
+/**
+ * Persists a pre-synthesized Digital Twin (e.g. from unified profile AI call)
+ * into `digital_twins` without making another Gemini API call.
+ */
+export const saveSynthesizedTwin = async (userId, rawTwin, profileData = null) => {
+  try {
+    const existingTwinResult = await pool.query(
+      "SELECT twin_data FROM digital_twins WHERE user_id = $1",
+      [userId]
+    );
+    const existingTwin =
+      existingTwinResult.rows.length > 0 ? existingTwinResult.rows[0].twin_data : DEFAULT_TWIN_STATE;
+    const existingBurnoutCurve = validateBurnoutCurve(existingTwin?.burnout_curve);
+
+    const validatedCurve =
+      validateBurnoutCurve(rawTwin?.burnout_curve) ||
+      existingBurnoutCurve ||
+      DEFAULT_BURNOUT_CURVE;
+
+    const synthesizedTwin = {
+      professional_ambition: rawTwin?.professional_ambition || existingTwin?.professional_ambition || DEFAULT_TWIN_STATE.professional_ambition,
+      lifestyle_rhythms: rawTwin?.lifestyle_rhythms || existingTwin?.lifestyle_rhythms || DEFAULT_TWIN_STATE.lifestyle_rhythms,
+      emotional_architecture: rawTwin?.emotional_architecture || existingTwin?.emotional_architecture || DEFAULT_TWIN_STATE.emotional_architecture,
+      relationship_intent: rawTwin?.relationship_intent || existingTwin?.relationship_intent || DEFAULT_TWIN_STATE.relationship_intent,
+      communication_style: rawTwin?.communication_style || existingTwin?.communication_style || DEFAULT_TWIN_STATE.communication_style,
+      social_energy: rawTwin?.social_energy || existingTwin?.social_energy || DEFAULT_TWIN_STATE.social_energy,
+      stress_cycle: rawTwin?.stress_cycle || existingTwin?.stress_cycle || DEFAULT_TWIN_STATE.stress_cycle,
+      career_context: rawTwin?.career_context || existingTwin?.career_context || DEFAULT_TWIN_STATE.career_context,
+      personal_growth_indicators: rawTwin?.personal_growth_indicators || existingTwin?.personal_growth_indicators || DEFAULT_TWIN_STATE.personal_growth_indicators,
+      current_state_summary:
+        rawTwin?.current_state_summary ||
+        (profileData && (profileData.about_me || profileData.about)) ||
+        existingTwin?.current_state_summary ||
+        DEFAULT_TWIN_STATE.current_state_summary,
+      burnout_curve: validatedCurve,
+      memory: {
+        events: Array.isArray(rawTwin?.memory?.events)
+          ? rawTwin.memory.events
+          : existingTwin?.memory?.events || ["Profile updated via unified AI synthesis."],
+        handshakes: existingTwin?.memory?.handshakes || [],
+        relationship_learning: existingTwin?.memory?.relationship_learning || [],
+      },
+    };
+
+    await pool.query(
+      `
+      INSERT INTO digital_twins (user_id, twin_data, current_state_summary, updated_at)
+      VALUES ($1, $2, $3, NOW())
+      ON CONFLICT (user_id)
+      DO UPDATE SET
+        twin_data = EXCLUDED.twin_data,
+        current_state_summary = EXCLUDED.current_state_summary,
+        updated_at = NOW()
+      `,
+      [userId, JSON.stringify(synthesizedTwin), synthesizedTwin.current_state_summary]
+    );
+
+    console.log(`✅ [DigitalTwinService] Saved unified Digital Twin for user ${userId} (0 extra Gemini calls).`);
+    return synthesizedTwin;
+  } catch (err) {
+    console.error(`❌ [DigitalTwinService] saveSynthesizedTwin failed for user ${userId}:`, err.message);
+    return null;
+  }
 };
 
 export const generateOrUpdateTwin = async (userId, profileData, aiOutputs) => {

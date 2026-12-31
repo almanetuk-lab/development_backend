@@ -1,5 +1,5 @@
 import { pool } from "../config/db.js";
-import { extractIntentTags, enrichContextualMetadata } from "../services/geminiService.js";
+import { analyzeRegistrationUnified } from "../services/unifiedProfileAiService.js";
 import { buildSemanticProfileText, generateEmbedding } from "../services/embeddingService.js";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
@@ -187,41 +187,13 @@ export const registerUser = async (req, res) => {
         username,
       };
 
-      console.log("🤖 Generating intent tags and confidence score for registration...");
-      try {
-        const geminiResult = await extractIntentTags(profileData);
-        intent_tags = geminiResult.intent_tags;
-        confidence_score = geminiResult.confidence_score;
-        console.log("🤖 Registration intent_tags:", intent_tags);
-        console.log("🤖 Registration confidence_score:", confidence_score);
-      } catch (geminiError) {
-        console.error("❌ Gemini parsing failed on registration, using fallback defaults:", geminiError.message);
-        intent_tags = {
-          ambition_level: "Moderate",
-          stress_cycle: "Balanced",
-          social_preference: "Moderate",
-          communication_style: "Friendly",
-          relationship_intent: "Meaningful",
-        };
-        confidence_score = 0.50;
-      }
-
-      console.log("🤖 Generating contextual metadata for registration...");
-      try {
-        contextual_tags = await enrichContextualMetadata(profileData);
-        console.log("🤖 Registration contextual_tags:", contextual_tags);
-      } catch (contextError) {
-        console.error("❌ Gemini contextual metadata failed on registration:", contextError.message);
-        contextual_tags = {
-          city_energy: "Moderate",
-          cost_of_living: "Moderate",
-          career_pressure: "Moderate",
-          commute_stress: "Moderate",
-          social_environment: "Balanced",
-          emotional_environment: "Balanced",
-          lifestyle_intensity: "Balanced"
-        };
-      }
+      console.log("🤖 Generating intent tags and contextual metadata (unified 1-call) for registration...");
+      const regAi = await analyzeRegistrationUnified(profileData);
+      intent_tags = regAi.intent_tags;
+      confidence_score = regAi.confidence_score;
+      contextual_tags = regAi.contextual_tags;
+      console.log("🤖 Registration intent_tags:", intent_tags, "confidence:", confidence_score);
+      console.log("🤖 Registration contextual_tags:", contextual_tags);
 
       // --- Semantic Text & Embedding Generation ---
       console.log("🤖 Generating semantic profile text for registration...");

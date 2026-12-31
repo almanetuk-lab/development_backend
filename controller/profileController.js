@@ -2,11 +2,9 @@ import { pool } from "../config/db.js";
 import { notUnavailableSql } from "../utils/banRules.js";
 import { eligiblePaidPlanSql } from "../utils/planEligibility.js";
 import { logAuditEvent } from "../utils/auditLogger.js";
-import { extractIntentTags, enrichContextualMetadata } from "../services/geminiService.js";
 import { buildSemanticProfileText, generateEmbedding } from "../services/embeddingService.js";
-import { extractProfessionalEntities } from "../services/entityRecognitionService.js";
+import { analyzeProfileUnified } from "../services/unifiedProfileAiService.js";
 // Point #9: Sentiment audit + feature flag
-import { analyzeSentimentAndTone } from "../services/sentimentAuditService.js";
 import { isSentimentAuditEnabled } from "../config/sentimentConfig.js";
 // Point #9: Deduplication guard + broadened trigger condition
 import {
@@ -16,7 +14,7 @@ import {
 } from "../services/vectorRecalculationService.js";
 import { generateSpiderGraphData } from "../services/spiderGraphService.js";
 
-import { generateOrUpdateTwin } from "../services/digitalTwinService.js";
+import { generateOrUpdateTwin, saveSynthesizedTwin } from "../services/digitalTwinService.js";
 import { safeParse } from "../validations/validate.js";
 import { profileUpdateSchema } from "../validations/profileSchemas.js";
 import {
@@ -729,77 +727,35 @@ export const updateProfile = async (req, res) => {
             about_me,
           };
 
-          // Step 1: NER — Normalized Professional Entities
-          console.log("🤖 [ProfileUpdate] Step 1: Generating normalized entities...");
+          // Unified Step 1–4 + Twin: 5 Gemini text calls consolidated into 1 single call
+          console.log("🤖 [ProfileUpdate] Running unified AI profile analysis (NER + Intent + Context + Sentiment + Twin)...");
+          let existingTwin = null;
           try {
-            normalized_entities = await extractProfessionalEntities(profileData, prompts);
-            console.log("🤖 GENERATED normalized_entities:", normalized_entities);
-          } catch (nerError) {
-            console.error("❌ NER extraction failed:", nerError.message);
-            normalized_entities = null;
+            const twinRes = await pool.query("SELECT twin_data FROM digital_twins WHERE user_id = $1", [userId]);
+            existingTwin = twinRes.rows[0]?.twin_data || null;
+          } catch (twinFetchErr) {
+            console.warn("⚠️ Could not preload existing twin (non-fatal):", twinFetchErr.message);
           }
 
-          // Step 2: Intent Tags + Confidence Score
-          console.log("🤖 [ProfileUpdate] Step 2: Generating intent tags and confidence score...");
-          try {
-            const geminiResult = await extractIntentTags(profileData, prompts);
-            intent_tags = geminiResult.intent_tags;
-            confidence_score = geminiResult.confidence_score;
-            console.log("🤖 GENERATED intent_tags:", intent_tags);
-            console.log("🤖 GENERATED confidence_score:", confidence_score);
-          } catch (geminiError) {
-            console.error("❌ Gemini intent tag extraction failed:", geminiError.message);
-            intent_tags = {
-              ambition_level: "Moderate",
-              stress_cycle: "Balanced",
-              social_preference: "Moderate",
-              communication_style: "Friendly",
-              relationship_intent: "Meaningful",
-            };
-            confidence_score = 0.50;
-          }
+          const unifiedAi = await analyzeProfileUnified(profileData, prompts, {
+            includeSentiment: isSentimentAuditEnabled(),
+            includeTwin: true,
+            existingTwin,
+          });
+          normalized_entities = unifiedAi.normalized_entities;
+          intent_tags = unifiedAi.intent_tags;
+          confidence_score = unifiedAi.confidence_score;
+          contextual_tags = unifiedAi.contextual_tags;
+          sentiment_audit = unifiedAi.sentiment_audit;
+          req._unifiedDigitalTwin = unifiedAi.digital_twin;
 
-          // Step 3: Contextual Metadata Enrichment
-          console.log("🤖 [ProfileUpdate] Step 3: Generating contextual metadata tags...");
-          try {
-            contextual_tags = await enrichContextualMetadata(profileData, prompts);
-            console.log("🤖 GENERATED contextual_tags:", contextual_tags);
-          } catch (contextError) {
-            console.error("❌ Gemini contextual metadata enrichment failed:", contextError.message);
-            contextual_tags = {
-              city_energy: "Moderate",
-              cost_of_living: "Moderate",
-              career_pressure: "Moderate",
-              commute_stress: "Moderate",
-              social_environment: "Balanced",
-              emotional_environment: "Balanced",
-              lifestyle_intensity: "Balanced"
-            };
-          }
-
-          // Step 4: Sentiment Audit (Point #9 — feature-flag gated)
+          console.log("🤖 GENERATED normalized_entities:", normalized_entities);
+          console.log("🤖 GENERATED intent_tags:", intent_tags, "confidence:", confidence_score);
+          console.log("🤖 GENERATED contextual_tags:", contextual_tags);
           if (isSentimentAuditEnabled()) {
-            console.log("🧠 [ProfileUpdate] Step 4: Running sentiment audit...");
-            try {
-              const sentimentProfile = {
-                about_me,
-                profession,
-                work_environment,
-                work_rhythm,
-                relationship_goal,
-                relationship_values,
-                life_rhythms,
-                freetime_style,
-                health_activity_level,
-              };
-              sentiment_audit = await analyzeSentimentAndTone(sentimentProfile, prompts);
-              console.log(`🧠 [ProfileUpdate] Sentiment: tone=${sentiment_audit?.primary_tone}, stress=${sentiment_audit?.stress_level}, resilience=${sentiment_audit?.emotional_resilience}`);
-            } catch (sentimentError) {
-              console.error("❌ Sentiment audit failed (non-fatal):", sentimentError.message);
-              sentiment_audit = null;
-            }
+            console.log(`🧠 [ProfileUpdate] Sentiment: tone=${sentiment_audit?.primary_tone}, stress=${sentiment_audit?.stress_level}, resilience=${sentiment_audit?.emotional_resilience}`);
           } else {
-            console.log("ℹ️  [ProfileUpdate] Step 4: Sentiment audit SKIPPED (ENABLE_SENTIMENT_AUDIT=false).");
+            console.log("ℹ️  [ProfileUpdate] Sentiment audit SKIPPED (ENABLE_SENTIMENT_AUDIT=false).");
           }
 
           // Step 4.5: Spider Graph Data Generation (Point #10)
@@ -1033,18 +989,21 @@ export const updateProfile = async (req, res) => {
       console.log("[DEBUG] hasTwinData Result:", Boolean(hasTwinData), { about_me: !!about_me, life_rhythms: !!life_rhythms, prompts: !!prompts, profession: !!profession, relationship_goal: !!relationship_goal });
       
       if (hasTwinData) {
-        console.log(`[DEBUG] Triggering Digital Twin Generation`);
-        console.log(`[DEBUG] User ID: ${userId}`);
-        console.log(`[DEBUG] Profile Data Received:`, JSON.stringify({ about_me, profession, relationship_goal }));
-        
-        generateOrUpdateTwin(userId, profileResult.rows[0], {
-          intent_tags: intent_tags || profileResult.rows[0].intent_tags,
-          contextual_tags: contextual_tags || profileResult.rows[0].contextual_tags,
-          normalized_entities: normalized_entities || profileResult.rows[0].normalized_entities,
-          sentiment_audit: sentiment_audit || profileResult.rows[0].sentiment_audit,
-          spider_graph_data: spider_graph_data || profileResult.rows[0].spider_graph_data,
-          prompts: prompts
-        }).catch(err => console.error("❌ Asynchronous Twin generation failed:", err));
+        if (req._unifiedDigitalTwin) {
+          console.log(`[DEBUG] Persisting pre-synthesized Digital Twin (0 extra Gemini calls) for user ${userId}`);
+          saveSynthesizedTwin(userId, req._unifiedDigitalTwin, profileResult.rows[0])
+            .catch(err => console.error("❌ Saving unified Twin failed:", err));
+        } else {
+          console.log(`[DEBUG] Fallback Triggering Digital Twin Generation for user ${userId}`);
+          generateOrUpdateTwin(userId, profileResult.rows[0], {
+            intent_tags: intent_tags || profileResult.rows[0].intent_tags,
+            contextual_tags: contextual_tags || profileResult.rows[0].contextual_tags,
+            normalized_entities: normalized_entities || profileResult.rows[0].normalized_entities,
+            sentiment_audit: sentiment_audit || profileResult.rows[0].sentiment_audit,
+            spider_graph_data: spider_graph_data || profileResult.rows[0].spider_graph_data,
+            prompts: prompts
+          }).catch(err => console.error("❌ Asynchronous Twin generation failed:", err));
+        }
       }
     } else {
       console.log("❌ PROFILE UPDATE FAILED: No row returned");
